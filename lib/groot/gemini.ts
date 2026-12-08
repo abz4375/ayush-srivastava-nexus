@@ -56,7 +56,7 @@
  */
 
 import { type AskArgs, type CallOutcome, ADVANCE_ON_STATUS, isRecord, LLM_MAX_TOKENS, LLM_TEMPERATURE, LLM_TIMEOUT_MS } from "./llm-types";
-import { GROOT_VOICE, buildAnswerPrompt } from "./prompt";
+import { buildAnswerPrompt } from "./prompt";
 
 const GENERATIVE_LANGUAGE_BASE =
   "https://generativelanguage.googleapis.com/v1beta/models";
@@ -89,6 +89,8 @@ export async function callGemini(
   model: GrootModel,
   apiKey: string,
   args: AskArgs,
+  /** The persona from `getGrootPersona()` — owned by the groot repo, not here. */
+  system: string,
 ): Promise<CallOutcome> {
   const url = `${GENERATIVE_LANGUAGE_BASE}/${model}:generateContent`;
 
@@ -101,7 +103,7 @@ export async function callGemini(
 
   const body = {
     // Text-only parts. No role, no inline images.
-    systemInstruction: { parts: [{ text: GROOT_VOICE }] },
+    systemInstruction: { parts: [{ text: system }] },
     contents: [
       {
         role: "user",

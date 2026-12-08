@@ -207,6 +207,8 @@ export async function POST(request: Request): Promise<Response> {
       honest question is only whether *any* of them can answer.
     */
     const hasModelKey =
+      (Boolean(process.env.GROOT_API_URL?.trim()) &&
+        Boolean(process.env.GROOT_API_TOKEN?.trim())) ||
       Boolean(process.env.GEMINI_API_KEY?.trim()) ||
       Boolean(process.env.OPENROUTER_API_KEY?.trim());
 
