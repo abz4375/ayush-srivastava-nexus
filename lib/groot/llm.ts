@@ -150,7 +150,16 @@ interface Attempt {
  * Bounded by `LADDER_BUDGET_MS` across all providers, so a visitor is never left
  * waiting on a six-model chain.
  */
-export async function askGroot(args: AskArgs): Promise<LlmResult> {
+export async function askGroot(
+  args: AskArgs,
+  /**
+   * `guest`: the visitor chose "Continue without signing in", and their answers
+   * should come from the site's Gemini key. The groot (Claude) rung is skipped,
+   * but only when a Gemini key exists; otherwise the normal ladder runs, since
+   * a guest still deserves an answer.
+   */
+  options: { guest?: boolean } = {},
+): Promise<LlmResult> {
   // Read per call rather than at module scope so the key is picked up from the
   // runtime environment instead of from whenever the module happened to be first
   // evaluated.
@@ -163,7 +172,7 @@ export async function askGroot(args: AskArgs): Promise<LlmResult> {
 
   // First, and only when both halves are set: a URL without a token is a
   // guaranteed 401, and a 401 every request is a 12s tax on nobody's benefit.
-  if (grootUrl && grootToken) {
+  if (grootUrl && grootToken && !(options.guest && geminiKey)) {
     attempts.push({
       provider: "groot",
       model: GROOT_API_MODEL,

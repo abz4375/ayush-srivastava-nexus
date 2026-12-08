@@ -2,11 +2,13 @@ import { z } from "zod";
 
 import { AGENT_NAME } from "@/lib/groot/agent";
 import { classifyRoute, outageOutcomeFor, routeOutcomeFor } from "@/lib/groot/classifier";
+import { agyChat, agyConfigured, clearAgyCookie, readAgyCookie } from "@/lib/groot/agy";
+import { parseMoodReply } from "@/lib/groot/emotion";
 import { askGroot } from "@/lib/groot/llm";
 import { UNKNOWN_INTENT_ID, classify } from "@/lib/groot/intents";
 import type { IntentId } from "@/lib/groot/intents";
 import { DEFAULT_EMOTION, EMOTION_EMOJI, EMOTION_IDS, type EmotionId } from "@/lib/groot/emotion";
-import type { PromptTurn } from "@/lib/groot/prompt";
+import { buildAnswerPrompt, type PromptTurn } from "@/lib/groot/prompt";
 
 /**
  * `POST /api/groot` — the server half of the chat widget.
@@ -114,7 +116,23 @@ const RequestSchema = z.object({
   text: z.string().trim().min(1).max(MAX_TEXT_CHARS),
   turns: z.array(TurnSchema).max(MAX_TURNS).default([]),
   emotion: z.enum(EMOTION_IDS as [EmotionId, ...EmotionId[]]).optional(),
+  /** "Continue without signing in": skip agy and the groot rung, answer from Gemini. */
+  guest: z.boolean().optional(),
 });
+
+/**
+ * The visitor's sign-in state, reported on every success so the widget knows
+ * whether to show the Google button.
+ *
+ *   - `signed_out` — no session cookie.
+ *   - `login_required` — there was a cookie, but upstream says the session is no
+ *     longer signed in. The cookie has been cleared and the widget prompts again.
+ *   - `signed_in` — the reply came from the visitor's own account.
+ *   - `guest` — the visitor chose not to sign in.
+ *   - absent — sign-in is not offered (the groot API is not configured), or a
+ *     cookie exists but this request fell back for an unrelated reason.
+ */
+type AgyState = "signed_out" | "login_required" | "signed_in" | "guest";
 
 type ReplyMode = "deterministic" | "llm";
 
@@ -143,8 +161,11 @@ function succeed(args: {
   intentId: IntentId | null;
   confidence: number;
   emotion?: EmotionId;
-}): Response {
-  return Response.json({ ok: true, ...args });
+  agy?: AgyState;
+}, setCookie?: string): Response {
+  const headers = new Headers();
+  if (setCookie) headers.append("Set-Cookie", setCookie);
+  return Response.json({ ok: true, ...args }, { headers });
 }
 
 export async function POST(request: Request): Promise<Response> {
@@ -167,6 +188,19 @@ export async function POST(request: Request): Promise<Response> {
 
   const text = parsed.data.text;
   const turns: PromptTurn[] = parsed.data.turns;
+  const guest = parsed.data.guest === true;
+
+  // Sign-in state for this request; see `AgyState`. Mutated once, below, if the
+  // agy attempt finds the session gone.
+  const sid = guest ? null : readAgyCookie(request);
+  let agy: AgyState | undefined = guest
+    ? "guest"
+    : !agyConfigured()
+      ? undefined
+      : sid
+        ? undefined
+        : "signed_out";
+  let setCookie: string | undefined;
 
   try {
     // The table's own answer for this text. Computed once and reused by both
@@ -189,7 +223,8 @@ export async function POST(request: Request): Promise<Response> {
             reply: tableReply,
             intentId: local.intent.id,
             confidence: local.confidence,
-          })
+            agy,
+          }, setCookie)
         : null;
 
     /*
@@ -246,12 +281,47 @@ export async function POST(request: Request): Promise<Response> {
       exists for an unreachable model, never for a reachable one.
     */
 
-    const answer = await askGroot({
-      question: text,
-      turns,
-      agentName: AGENT_NAME,
-      emotion: parsed.data.emotion,
-    });
+    /*
+      A signed-in visitor is answered through their own Google account first,
+      with the same user prompt every rung gets; the persona is the server's
+      `groot` command. `login_required` means the session is gone: clear the
+      cookie, tell the widget, and answer from the site ladder. Any other agy
+      failure (busy, outage, timeout) falls through to the ladder silently.
+    */
+    if (sid) {
+      const viaAgy = await agyChat(
+        sid,
+        buildAnswerPrompt({ question: text, turns, agentName: AGENT_NAME, emotion: parsed.data.emotion }),
+      );
+      if (viaAgy.ok === true && typeof viaAgy.data?.text === "string") {
+        const mood = parseMoodReply(viaAgy.data.text);
+        if (mood.text) {
+          const changed = Boolean(mood.emotion) && mood.emotion !== (parsed.data.emotion ?? DEFAULT_EMOTION);
+          const moji = mood.emoji ?? (mood.emotion ? EMOTION_EMOJI[mood.emotion] : "");
+          return succeed({
+            mode: "llm",
+            reply: changed && moji ? `${moji} ${mood.text}` : mood.text,
+            intentId: null,
+            confidence: local.confidence,
+            emotion: mood.emotion,
+            agy: "signed_in",
+          });
+        }
+      } else if (viaAgy.ok === false && (viaAgy.code === "login_required" || viaAgy.status === 401)) {
+        agy = "login_required";
+        setCookie = clearAgyCookie();
+      }
+    }
+
+    const answer = await askGroot(
+      {
+        question: text,
+        turns,
+        agentName: AGENT_NAME,
+        emotion: parsed.data.emotion,
+      },
+      { guest },
+    );
 
     // `ok === false` rather than `!ok`: this repo runs with `strictNullChecks`
     // off, where truthiness does not narrow a boolean discriminant and `!ok`
@@ -276,7 +346,8 @@ export async function POST(request: Request): Promise<Response> {
       intentId: null,
       confidence: local.confidence,
       emotion: answer.emotion,
-    });
+      agy,
+    }, setCookie);
   } catch (error) {
     // Last resort. Nothing above should throw, but an unexpected crash must not
     // become a stack trace or an upstream message on a public endpoint.

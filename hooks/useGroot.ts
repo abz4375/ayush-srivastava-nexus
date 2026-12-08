@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 
 import {
   type AgentEvent,
@@ -69,9 +69,12 @@ function readTranscript(): Persisted | null {
  * what stops that becoming a reply that tells the visitor to leave a note and
  * then opens no form.
  */
+/** Sign-in state the server reports on each reply; see `AgyState` in the route. */
+export type AgyHint = "signed_out" | "login_required" | "signed_in" | "guest";
+
 function isGrootReply(
   data: unknown,
-): data is { reply: string; intentId?: IntentId; emotion?: EmotionId } {
+): data is { reply: string; intentId?: IntentId; emotion?: EmotionId; agy?: AgyHint } {
   if (typeof data !== "object" || data === null) return false;
   const row = data as Record<string, unknown>;
   return row.ok === true && typeof row.reply === "string" && row.reply.trim() !== "";
@@ -88,6 +91,16 @@ export function useGroot() {
   const [state, dispatch] = useReducer(reduce, initialAgentState);
 
   const timers = useRef<number[]>([]);
+
+  /*
+    Visitor sign-in, as far as chat is concerned. `guestRef` is set by the widget
+    from `useAgySession` and sent with each request, so guests are answered from
+    the site's Gemini key. `agyHint` is the server's latest report, which tells
+    the widget when a session has died (`login_required`) and the Google button
+    should come back.
+  */
+  const guestRef = useRef(false);
+  const [agyHint, setAgyHint] = useState<AgyHint | null>(null);
 
   /*
     The transcript, read at send time rather than taken from the closure.
@@ -251,7 +264,7 @@ export function useGroot() {
         const response = await fetch("/api/groot", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text: question, turns, emotion }),
+          body: JSON.stringify({ text: question, turns, emotion, guest: guestRef.current || undefined }),
           signal: controller.signal,
         });
         const data: unknown = await response.json();
@@ -259,6 +272,7 @@ export function useGroot() {
           reply = data.reply.trim();
           replyIntentId = data.intentId ?? null;
           replyEmotion = data.emotion;
+          if (data.agy) setAgyHint(data.agy);
         }
       } catch {
         // Offline, aborted, rate-limited, or the provider is down. The table's
@@ -384,6 +398,12 @@ export function useGroot() {
     formSent: () => dispatch({ type: "formSent" }),
     formFailed: () => dispatch({ type: "formFailed" }),
     togglePalette: () => dispatch({ type: "togglePalette" }),
+
+    // Visitor sign-in (see `useAgySession`)
+    agyHint,
+    setGuest: (guest: boolean) => {
+      guestRef.current = guest;
+    },
   };
 }
 
