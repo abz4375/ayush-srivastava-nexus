@@ -15,7 +15,7 @@
  * Agent text only. The visitor's own words are never reflowed — they were typed
  * as one thought, and reformatting someone's message back at them misquotes it.
  *
- * The model is instructed to break its own lines (see `GROOT_VOICE`), so this is
+ * The model is instructed to break its own lines (see the persona, `.claude/commands/groot.md` in the groot repo), so this is
  * the safety net for the table's replies and for any model that ignores the
  * rule — not the primary mechanism.
  *

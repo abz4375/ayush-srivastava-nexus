@@ -8,15 +8,22 @@
  *
  * ## Shape of the ladder
  *
+ *   groot API   our self-hosted Claude Haiku box — see ./groot-api.ts
  *   Gemini   gemini-2.5-flash-lite → gemini-3.5-flash-lite
  *   OpenRouter  four free models, swept and chosen — see ./openrouter.ts
  *
  * Providers are tried in that order, model by model, and each attempt is one
  * HTTP request with its own budget. The order is the design:
  *
- *   - **Gemini first because it is the better model for this job.** `GROOT_VOICE`
- *     is an instruction-following prompt about a fixed set of facts, and a paid
- *     flash-lite model follows it. It also keeps the visitor's transcript off a
+ *   - **The groot API first because it is ours.** It fronts Claude Haiku on a
+ *     subscription, so a reply costs nothing per call, and it is the strongest
+ *     instruction-follower on the ladder. It is also a single free-tier Render
+ *     box that cold-starts after idling, so it is the *least* reliable rung —
+ *     which is why every failure from it, misconfiguration included, advances
+ *     to Gemini instead of ending the request.
+ *   - **Gemini next because it is the better of the two hosted fallbacks.** The
+ *     persona is an instruction-following prompt about a fixed set of facts, and
+ *     a paid flash-lite model follows it. It also keeps the visitor's transcript off a
  *     third party that aggregates it for a public leaderboard.
  *   - **OpenRouter last because its allowance is 50 requests a day, shared
  *     across every free model.** It is a genuine fallback for a Gemini outage
@@ -36,11 +43,9 @@
  * evaluated — the old Gemini-only code did the same, and it is why adding a key
  * to the deployment takes effect without a rebuild.
  *
- * Caveat worth knowing before anyone relies on the OpenRouter tier: the route
- * short-circuits to the table when `GEMINI_API_KEY` is unset, before it ever
- * calls in here. So the OpenRouter tier is reachable only while a Gemini key is
- * configured — which is the intended "Gemini is broken, not absent" case, but it
- * does mean an OpenRouter-only deployment still runs as a pure lookup table.
+ * The groot rung needs *both* `GROOT_API_URL` and `GROOT_API_TOKEN`; either
+ * alone skips it. The route enables the model path when any provider is
+ * configured, so a groot-only deployment is a real configuration.
  *
  * ## Three outcomes, and only one of them continues
  *
@@ -73,6 +78,8 @@
 
 import { parseMoodReply } from "./emotion";
 import { GROOT_MODELS, callGemini } from "./gemini";
+import { GROOT_API_MODEL, callGrootApi } from "./groot-api";
+import { getGrootPersona } from "./persona";
 import { type AskArgs, type CallOutcome, type LlmResult } from "./llm-types";
 import { OPENROUTER_MODELS, callOpenRouter } from "./openrouter";
 
@@ -103,7 +110,14 @@ export type {
  * for a 2.5 reply, ~1-3s for the OpenRouter models) and short enough that the
  * worst case is a few seconds of waiting followed by the table's answer.
  */
-const LADDER_BUDGET_MS = 16_000;
+const LADDER_BUDGET_MS = 24_000;
+// Raised from 16s when the groot API became the first rung. Its own timeout is
+// `GROOT_API_TIMEOUT_MS` (12s, sized for Render cold starts); at 16s a cold groot
+// rung would leave Gemini 4s, and one slow Gemini attempt would exhaust it. 24s
+// leaves Gemini's two models a full `LLM_TIMEOUT_MS` between them after a groot
+// timeout.
+// The fallback rungs' persona fetch (`./persona.ts`, 4s cap, usually
+// a cache hit) is also spent inside this budget. The healthy path is unchanged: the first rung that answers returns.
 
 /**
  * One rung: the model, and a call already bound to that model and its key.
@@ -114,9 +128,14 @@ const LADDER_BUDGET_MS = 16_000;
  */
 interface Attempt {
   /** Which module produced it, for the log line when the ladder gives up. */
-  provider: "gemini" | "openrouter";
+  provider: "groot" | "gemini" | "openrouter";
   model: string;
-  run: (args: AskArgs) => Promise<CallOutcome>;
+  /**
+   * `system` is the persona from `getGrootPersona()`, passed only to the
+   * fallback rungs; the groot rung ignores it because its server owns the
+   * persona.
+   */
+  run: (args: AskArgs, system: string) => Promise<CallOutcome>;
 }
 
 /**
@@ -137,15 +156,27 @@ export async function askGroot(args: AskArgs): Promise<LlmResult> {
   // evaluated.
   const geminiKey = process.env.GEMINI_API_KEY?.trim();
   const openRouterKey = process.env.OPENROUTER_API_KEY?.trim();
+  const grootUrl = process.env.GROOT_API_URL?.trim();
+  const grootToken = process.env.GROOT_API_TOKEN?.trim();
 
   const attempts: Attempt[] = [];
+
+  // First, and only when both halves are set: a URL without a token is a
+  // guaranteed 401, and a 401 every request is a 12s tax on nobody's benefit.
+  if (grootUrl && grootToken) {
+    attempts.push({
+      provider: "groot",
+      model: GROOT_API_MODEL,
+      run: (a) => callGrootApi(grootUrl, grootToken, a),
+    });
+  }
 
   if (geminiKey) {
     for (const model of GROOT_MODELS) {
       attempts.push({
         provider: "gemini",
         model,
-        run: (a) => callGemini(model, geminiKey, a),
+        run: (a, sys) => callGemini(model, geminiKey, a, sys),
       });
     }
   }
@@ -155,7 +186,7 @@ export async function askGroot(args: AskArgs): Promise<LlmResult> {
       attempts.push({
         provider: "openrouter",
         model,
-        run: (a) => callOpenRouter(model, openRouterKey, a),
+        run: (a, sys) => callOpenRouter(model, openRouterKey, a, sys),
       });
     }
   }
@@ -171,6 +202,8 @@ export async function askGroot(args: AskArgs): Promise<LlmResult> {
   }
 
   let lastAdvanced: Attempt["provider"] | null = null;
+  /** `undefined` = not fetched yet this request; `null` = fetched, none available. */
+  let persona: string | null | undefined;
 
   const startedAt = Date.now();
 
@@ -186,7 +219,23 @@ export async function askGroot(args: AskArgs): Promise<LlmResult> {
       return { ok: false, reason: "timeout", detail: String(spent) };
     }
 
-    const outcome = await attempt.run(args);
+    // The persona is fetched lazily, at most once per request, and only when a
+    // fallback rung is actually reached: a healthy groot rung never pays for it.
+    // It is spent inside the ladder budget because the clock above already runs.
+    if (attempt.provider !== "groot" && persona === undefined) {
+      persona = await getGrootPersona();
+    }
+    // No persona has ever been fetched. A fallback model without it would answer
+    // out of character and outside the mood-line format, so stop and let the
+    // route serve the intent table. See `./persona.ts`.
+    if (attempt.provider !== "groot" && persona === null) {
+      console.error(
+        "[groot/llm] no persona available for the fallback rungs — falling back to the table",
+      );
+      return { ok: false, reason: "model_unavailable" };
+    }
+
+    const outcome = await attempt.run(args, persona ?? "");
 
     if (outcome.kind === "ok") {
       const { text, emotion, emoji } = parseMoodReply(outcome.text);

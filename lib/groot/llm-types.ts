@@ -37,7 +37,7 @@ export const LLM_TIMEOUT_MS = 8000;
 /**
  * Hard ceiling on the reply, in tokens, for every provider.
  *
- * `GROOT_VOICE` tells the model never to go past 40 words, so 300 is roughly
+ * The persona (groot repo, `.claude/commands/groot.md`) tells the model never to go past 40 words, so 300 is roughly
  * three times the intended answer — enough headroom that a chatty free-tier
  * model still finishes rather than being cut off, and low enough that a runaway
  * generation cannot turn into a large bill or a wall of text in the widget.
@@ -66,7 +66,7 @@ export interface AskArgs {
 }
 
 export type LlmFailure =
-  /** Neither provider key is set. The table has to carry the site on its own. */
+  /** No provider is configured (no groot URL+token, Gemini key or OpenRouter key). The table has to carry the site on its own. */
   | "no_key"
   /** Aborted by `AbortSignal.timeout`. */
   | "timeout"

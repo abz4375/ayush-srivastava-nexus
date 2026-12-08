@@ -12,7 +12,7 @@
  * ## Why these four models and not the other thirteen
  *
  * `OPENROUTER_MODELS` is the result of sweeping **all 17 free models** OpenRouter
- * listed against the real prompt — the real `GROOT_VOICE`, the real
+ * listed against the real prompt — the real persona (then `GROOT_VOICE`), the real
  * `buildAnswerPrompt`, `max_tokens: 300` — on **2026-10-04**. It is four entries
  * long on purpose, for two measured reasons.
  *
@@ -76,7 +76,7 @@ import {
   LLM_TEMPERATURE,
   LLM_TIMEOUT_MS,
 } from "./llm-types";
-import { GROOT_VOICE, buildAnswerPrompt } from "./prompt";
+import { buildAnswerPrompt } from "./prompt";
 
 const OPENROUTER_BASE = "https://openrouter.ai/api/v1";
 
@@ -119,6 +119,8 @@ export async function callOpenRouter(
   model: OpenRouterModel,
   apiKey: string,
   args: AskArgs,
+  /** The persona from `getGrootPersona()` — owned by the groot repo, not here. */
+  system: string,
 ): Promise<CallOutcome> {
   const url = `${OPENROUTER_BASE}/chat/completions`;
 
@@ -138,7 +140,7 @@ export async function callOpenRouter(
       // OpenRouter has no `systemInstruction`; the system role is the
       // equivalent, and it is the position the voice has to sit in for it to be
       // followed over the transcript inside the user turn.
-      { role: "system", content: GROOT_VOICE },
+      { role: "system", content: system },
       {
         role: "user",
         content: buildAnswerPrompt({
