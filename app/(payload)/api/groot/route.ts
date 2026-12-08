@@ -285,8 +285,9 @@ export async function POST(request: Request): Promise<Response> {
       A signed-in visitor is answered through their own Google account first,
       with the same user prompt every rung gets; the persona is the server's
       `groot` command. `login_required` means the session is gone: clear the
-      cookie, tell the widget, and answer from the site ladder. Any other agy
-      failure (busy, outage, timeout) falls through to the ladder silently.
+      cookie and tell the widget. Either way, a visitor who tried agy and did not
+      get a reply is answered from the site Gemini key (the guest path), not the
+      groot/Claude rung — agy's fallback is Gemini by design.
     */
     if (sid) {
       const viaAgy = await agyChat(
@@ -320,7 +321,8 @@ export async function POST(request: Request): Promise<Response> {
         agentName: AGENT_NAME,
         emotion: parsed.data.emotion,
       },
-      { guest },
+      // `sid` set here means agy was tried and did not answer: same path as guests.
+      { guest: guest || Boolean(sid) },
     );
 
     // `ok === false` rather than `!ok`: this repo runs with `strictNullChecks`
