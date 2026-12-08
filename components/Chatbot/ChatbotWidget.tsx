@@ -12,8 +12,10 @@ import {
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { AgySignIn } from "@/components/Chatbot/AgySignIn";
 import { ContactForm } from "@/components/Chatbot/ContactForm";
 import { OrbToggle } from "@/components/Chatbot/OrbToggle";
+import { useAgySession } from "@/hooks/useAgySession";
 import { useGroot } from "@/hooks/useGroot";
 import { AGENT_NAME, SUGGESTIONS } from "@/lib/groot/agent";
 import { EMOTIONS } from "@/lib/groot/emotion";
@@ -50,6 +52,18 @@ export function ChatbotWidget() {
   const [paletteIndex, setPaletteIndex] = useState(0);
 
   const groot = useGroot();
+  const agySession = useAgySession();
+
+  // Guests are answered from the site's Gemini key; the hook sends the flag.
+  useEffect(() => {
+    groot.setGuest(agySession.phase === "guest");
+  }, [groot, agySession.phase]);
+
+  // The server found the session gone: bring the Google button back.
+  const { markSignedOut } = agySession;
+  useEffect(() => {
+    if (groot.agyHint === "login_required") markSignedOut();
+  }, [groot.agyHint, markSignedOut]);
 
   const logRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -417,6 +431,8 @@ export function ChatbotWidget() {
                   </div>
                 ) : null}
               </div>
+
+              {groot.isFormOpen ? null : <AgySignIn session={agySession} />}
 
               {groot.isFormOpen ? (
                 <ContactForm
