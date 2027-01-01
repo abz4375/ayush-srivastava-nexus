@@ -133,11 +133,16 @@ export function ChatbotWidget() {
 
     body.style.overflow = "hidden";
     body.style.overscrollBehavior = "none";
-    if (scrollbar > 0) body.style.paddingRight = `${scrollbar}px`;
+    if (scrollbar > 0) {
+      body.style.paddingRight = `${scrollbar}px`;
+      // Fixed elements ignore body padding, so the nav reads this instead.
+      body.style.setProperty("--scroll-lock-gap", `${scrollbar}px`);
+    }
 
     return () => {
       body.style.overflow = previousOverflow;
       body.style.paddingRight = previousPadding;
+      body.style.removeProperty("--scroll-lock-gap");
       body.style.overscrollBehavior = "";
     };
   }, [open]);
@@ -387,11 +392,6 @@ export function ChatbotWidget() {
                                 {line}
                               </p>
                             ))}
-                            {message.intentId && message.confidence !== undefined ? (
-                              <span className="text-[10px] text-emerald-700/60 dark:text-emerald-300/50">
-                                {message.intentId}
-                              </span>
-                            ) : null}
                           </>
                         )}
                       </div>

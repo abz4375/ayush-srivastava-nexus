@@ -89,7 +89,6 @@
     "@types/react": "^19.2.6",
     "@types/react-dom": "^19.2.3",
     "@webgpu/types": "^0.1.74",
-    "autoprefixer": "^10.5.4",
     "eslint": "^9.39.5",
     "eslint-config-next": "^16.2.10",
     "postcss": "^8.5.19",
